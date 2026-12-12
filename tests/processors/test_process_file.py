@@ -249,6 +249,7 @@ class CallbackTests(TransactionTestCase):
             with self.subTest(side_effect=side_effect):
                 ack.reset_mock()
                 CollectionNote.objects.all().delete()
+
                 ProcessingStep.objects.create(
                     name=ProcessingStep.Name.LOAD,
                     collection=collection_file.collection,
