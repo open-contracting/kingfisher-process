@@ -1,6 +1,7 @@
 import logging
 
 from django.core.management.base import BaseCommand, CommandError
+from django.utils.translation import gettext as t
 from django.utils.translation import gettext_lazy as _
 
 from process.models import Collection
@@ -9,7 +10,7 @@ from process.models import Collection
 class CollectionCommand(BaseCommand):
     def add_arguments(self, parser):
         """Add default arguments to the command."""
-        parser.add_argument("collection_id", type=int, help=_("the ID of the collection"))
+        parser.add_argument("collection_id", type=int, help=t("the ID of the collection"))
         self.add_collection_arguments(parser)
 
     def add_collection_arguments(self, parser):

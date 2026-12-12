@@ -1,5 +1,4 @@
 from django.utils.translation import gettext as t
-from django.utils.translation import gettext_lazy as _
 
 from process.cli import CollectionCommand
 from process.util import get_publisher
@@ -17,7 +16,7 @@ class Command(CollectionCommand):
     )
 
     def add_collection_arguments(self, parser):
-        parser.add_argument("-f", "--force", action="store_true", help=_("delete the collection(s) without prompting"))
+        parser.add_argument("-f", "--force", action="store_true", help=t("delete the collection(s) without prompting"))
 
     def handle_collection(self, collection, *args, **options):
         if not options["force"]:

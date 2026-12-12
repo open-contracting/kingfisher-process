@@ -38,40 +38,40 @@ class Command(BaseCommand):
         return super().create_parser(prog_name, subcommand, formatter_class=RawDescriptionHelpFormatter, **kwargs)
 
     def add_arguments(self, parser):
-        parser.add_argument("PATH", help=_("a file or directory to load"), nargs="+", type=file_or_directory)
+        parser.add_argument("PATH", help=t("a file or directory to load"), nargs="+", type=file_or_directory)
         parser.add_argument(
             "-s",
             "--source",
             required=True,
-            help=_("the source from which the files were retrieved (append '_local' if not sourced from Scrapy)"),
+            help=t("the source from which the files were retrieved (append '_local' if not sourced from Scrapy)"),
         )
         parser.add_argument(
             "-t",
             "--time",
-            help=_(
+            help=t(
                 "the time at which the files were retrieved in 'YYYY-MM-DD HH:MM:SS' format "
                 "(defaults to the earliest file modification time)"
             ),
         )
         parser.add_argument(
-            "--sample", action="store_true", help=_("whether the files represent a sample from the source")
+            "--sample", action="store_true", help=t("whether the files represent a sample from the source")
         )
-        parser.add_argument("-n", "--note", required=True, help=_("a note to add to the collection"))
+        parser.add_argument("-n", "--note", required=True, help=t("a note to add to the collection"))
         parser.add_argument(
             "-f",
             "--force",
             action="store_true",
-            help=_("use the provided --source value, regardless of whether it is recognized"),
+            help=t("use the provided --source value, regardless of whether it is recognized"),
         )
         parser.add_argument(
-            "-u", "--upgrade", action="store_true", help=_("upgrade the collection to the latest OCDS version")
+            "-u", "--upgrade", action="store_true", help=t("upgrade the collection to the latest OCDS version")
         )
         parser.add_argument(
-            "-c", "--compile", action="store_true", help=_("create compiled releases from the collection")
+            "-c", "--compile", action="store_true", help=t("create compiled releases from the collection")
         )
-        parser.add_argument("-e", "--check", action="store_true", help=_("run structural checks on the collection"))
+        parser.add_argument("-e", "--check", action="store_true", help=t("run structural checks on the collection"))
         parser.add_argument(
-            "-k", "--keep-open", action="store_true", help=_("keep collection open for future file additions")
+            "-k", "--keep-open", action="store_true", help=t("keep collection open for future file additions")
         )
 
     def handle(self, *args, **options):

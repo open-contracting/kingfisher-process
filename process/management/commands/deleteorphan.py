@@ -1,7 +1,6 @@
 from django.core.management.base import BaseCommand
 from django.db import connection, transaction
 from django.utils.translation import gettext as t
-from django.utils.translation import gettext_lazy as _
 
 from process.util import wrap as w
 
@@ -10,7 +9,7 @@ class Command(BaseCommand):
     help = w(t("Delete rows in the package_data and data tables that relate to no collections"))
 
     def add_arguments(self, parser):
-        parser.add_argument("-f", "--force", action="store_true", help=_("delete the rows without prompting"))
+        parser.add_argument("-f", "--force", action="store_true", help=t("delete the rows without prompting"))
 
     def handle(self, *args, **options):
         if not options["force"]:

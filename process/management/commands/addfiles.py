@@ -15,7 +15,7 @@ class Command(CollectionCommand):
     help = w(t("Load data into an open root collection, asynchronously"))
 
     def add_collection_arguments(self, parser):
-        parser.add_argument("path", help=_("the file or directory to load"), nargs="+", type=file_or_directory)
+        parser.add_argument("path", help=t("the file or directory to load"), nargs="+", type=file_or_directory)
 
     def handle_collection(self, collection, *args, **options):
         if collection.store_end_at:
