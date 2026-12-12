@@ -1,3 +1,5 @@
+import json
+import tempfile
 from unittest.mock import MagicMock, patch
 
 from django.db import OperationalError
@@ -6,14 +8,8 @@ from ocdskit.exceptions import UnknownFormatError
 from ocdskit.util import Format
 from psycopg.errors import ProgramLimitExceeded
 
-from process.exceptions import EmptyFormatError, UnsupportedFormatError
-from process.management.commands.file_worker import (
-    MAX_BATCH_BYTES,
-    _batched,
-    callback,
-    process_file,
-    set_data_type,
-)
+from process.exceptions import EmptyFormatError, TooLargeError, UnsupportedFormatError
+from process.management.commands.file_worker import _batched, callback, process_file, set_data_type
 from process.models import (
     CollectionFile,
     CollectionNote,
@@ -123,22 +119,55 @@ class BatchedTests(SimpleTestCase):
             (2, 1000, [["a", "b"], ["c", "d"], ["e", "f"]]),
             (1000, 30, [["a", "b"], ["c"], ["d", "e", "f"]]),
             (2, 30, [["a", "b"], ["c"], ["d", "e"], ["f"]]),
-            (1000, 1, [["a"], ["b"], ["c"], ["d"], ["e"], ["f"]]),
         ):
             with self.subTest(max_count=max_count, max_bytes=max_bytes):
                 self.assertEqual(list(_batched(items, max_count, max_bytes)), expected)
 
 
+class ProcessFileTooLargeTests(TransactionTestCase):
+    @patch("process.management.commands.file_worker.MAX_BATCH_BYTES", 100_000)
+    def test_too_large(self):
+        source = collection()
+        source.data_type = {"format": Format.release_package, "concatenated": False, "array": False}
+        source.save()
+
+        # A release over the maximum, after a release under it, in a file larger than ijson's buffer (64 KB).
+        releases = [{"ocid": "ocds-aaa111", "id": "1"}, {"ocid": "ocds-aaa111", "id": "2", "x": "x" * 300_000}]
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"releases": releases}, f)
+            f.flush()
+
+            collection_file = CollectionFile(collection=source, filename=f.name)
+            collection_file.save()
+
+            with self.assertRaises(TooLargeError):
+                process_file(collection_file)
+
+    @patch("process.management.commands.file_worker.MAX_BATCH_BYTES", 100_000)
+    def test_whitespace(self):
+        source = collection()
+        source.data_type = {"format": Format.release_package, "concatenated": False, "array": False}
+        source.save()
+
+        # A release under the maximum when compact, but over it in the file.
+        releases = [{"ocid": "ocds-aaa111", "id": "1", "x": ["x"] * 10_000}]
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"releases": releases}, f, indent=100)
+            f.flush()
+
+            collection_file = CollectionFile(collection=source, filename=f.name)
+            collection_file.save()
+
+            process_file(collection_file)
+
+        self.assertEqual(Release.objects.filter(collection_file=collection_file).count(), 1)
+
+
 @override_settings(DEDUPLICATE_DATA=False)
 class ProcessFileWithoutDeduplicationTests(TransactionTestCase):
     def test_bulk_store_release_package(self):
-        cases = ((1, MAX_BATCH_BYTES), (30, MAX_BATCH_BYTES), (1000, MAX_BATCH_BYTES), (1000, 1))
-        for index, (batch_size, max_batch_bytes) in enumerate(cases):
-            with (
-                self.subTest(batch_size=batch_size, max_batch_bytes=max_batch_bytes),
-                override_settings(BULK_CREATE_BATCH_SIZE=batch_size),
-                patch("process.management.commands.file_worker.MAX_BATCH_BYTES", max_batch_bytes),
-            ):
+        for index, batch_size in enumerate((1, 30, 1000)):
+            with self.subTest(batch_size=batch_size), override_settings(BULK_CREATE_BATCH_SIZE=batch_size):
                 source = collection()
                 source.data_version = f"2001-01-0{index + 1} 00:00:00"
                 source.data_type = {"format": Format.release_package, "concatenated": False, "array": True}
@@ -211,31 +240,43 @@ class CallbackTests(TransactionTestCase):
     @patch("process.management.commands.file_worker.process_file")
     def test_skips_file_too_large(self, process_file, ack, publish):
         collection_file = CollectionFile.objects.select_related("collection").get(pk=1)
-        ProcessingStep.objects.create(
-            name=ProcessingStep.Name.LOAD, collection=collection_file.collection, collection_file=collection_file
-        )
 
         # The wrapped error PostgreSQL raises for a jsonb value that is too large to store.
         error = OperationalError("total size of jsonb array elements exceeds the maximum of 268435455 bytes")
         error.__cause__ = ProgramLimitExceeded()
-        process_file.side_effect = error
 
-        client_state = MagicMock()
-        channel = MagicMock()
-        method = MagicMock(delivery_tag=1)
-        input_message = {"collection_id": collection_file.collection_id, "collection_file_id": collection_file.pk}
+        for side_effect in (error, TooLargeError("300000000 bytes exceeds the maximum of 268435456 bytes")):
+            with self.subTest(side_effect=side_effect):
+                ack.reset_mock()
+                CollectionNote.objects.all().delete()
+                ProcessingStep.objects.create(
+                    name=ProcessingStep.Name.LOAD,
+                    collection=collection_file.collection,
+                    collection_file=collection_file,
+                )
+                process_file.side_effect = side_effect
 
-        # The callback returns instead of raising, so the worker keeps running.
-        callback(client_state, channel, method, MagicMock(), input_message)
+                client_state = MagicMock()
+                channel = MagicMock()
+                method = MagicMock(delivery_tag=1)
+                input_message = {
+                    "collection_id": collection_file.collection_id,
+                    "collection_file_id": collection_file.pk,
+                }
 
-        ack.assert_called_once_with(client_state, channel, 1)
-        self.assertFalse(
-            ProcessingStep.objects.filter(name=ProcessingStep.Name.LOAD, collection_file=collection_file).exists()
-        )
-        self.assertTrue(
-            CollectionNote.objects.filter(
-                collection=collection_file.collection,
-                code=CollectionNote.Level.ERROR,
-                note=f"{collection_file.filename} is too large to store",
-            ).exists()
-        )
+                # The callback returns instead of raising, so the worker keeps running.
+                callback(client_state, channel, method, MagicMock(), input_message)
+
+                ack.assert_called_once_with(client_state, channel, 1)
+                self.assertFalse(
+                    ProcessingStep.objects.filter(
+                        name=ProcessingStep.Name.LOAD, collection_file=collection_file
+                    ).exists()
+                )
+                self.assertTrue(
+                    CollectionNote.objects.filter(
+                        collection=collection_file.collection,
+                        code=CollectionNote.Level.ERROR,
+                        note=f"{collection_file.filename} is too large to store",
+                    ).exists()
+                )

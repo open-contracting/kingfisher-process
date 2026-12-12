@@ -22,3 +22,7 @@ class EmptyFormatError(KingfisherProcessError):
 
 class UnsupportedFormatError(KingfisherProcessError):
     """Raised if a collection file's format is unsupported."""
+
+
+class TooLargeError(KingfisherProcessError):
+    """Raised if a release or record is too large to store."""

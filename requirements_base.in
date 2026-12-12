@@ -9,6 +9,7 @@ libcoveocds[perf]
 ocdsextensionregistry
 ocdskit[perf]
 ocdsmerge-rs
+orjson
 psycopg
 requests
 sentry-sdk

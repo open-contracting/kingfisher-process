@@ -3,6 +3,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import ijson
+import orjson
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import OperationalError, transaction
@@ -14,7 +15,7 @@ from ocdskit.util import Format, detect_format
 from psycopg.errors import ProgramLimitExceeded
 from yapw.methods import ack, publish
 
-from process.exceptions import EmptyFormatError, UnsupportedFormatError
+from process.exceptions import EmptyFormatError, TooLargeError, UnsupportedFormatError
 from process.models import (
     CollectionFile,
     CollectionNote,
@@ -123,9 +124,9 @@ def callback(client_state, channel, method, properties, input_message):
                 transaction.atomic(),
             ):
                 upgraded_collection_file_id = process_file(collection_file)
-        except OperationalError as e:
+        except (OperationalError, TooLargeError) as e:
             # Data that exceeds a PostgreSQL size limit can never be stored, so skip the file.
-            if isinstance(e.__cause__, ProgramLimitExceeded):
+            if isinstance(e, TooLargeError) or isinstance(e.__cause__, ProgramLimitExceeded):
                 logger.exception("%s is too large to store, skipping", collection_file.filename)
                 skip(
                     Level.ERROR,
@@ -293,6 +294,7 @@ def _read_data_from_file(filename, data_type):
         builder = ObjectBuilder()
         reader = ControlCodesFilter(f)
         start = 0
+        checkpoint = 0
 
         # Constructs Decimal values. https://github.com/ICRAR/ijson#options
         for prefix, event, value in ijson.parse(reader, multiple_values=True):
@@ -302,13 +304,23 @@ def _read_data_from_file(filename, data_type):
                     build = True
                     builder = ObjectBuilder()
                     start = reader.bytes_read
+                    checkpoint = start + MAX_BATCH_BYTES
                 # End of an item of data.
                 elif event == "end_map":
                     build = False
                     yield OrderedDict(builder.value), reader.bytes_read - start
 
             if build:
+                # Stop building a release or record that can't be stored. PostgreSQL can fail to allocate memory for
+                # its statement (an internal error) instead of raising ProgramLimitExceeded (the JSONB maximum).
+                #
+                # The file can have whitespace that isn't stored, so measure the partial object's compact size each
+                # time another MAX_BATCH_BYTES is read.
                 builder.event(event, value)
+                if reader.bytes_read > checkpoint:
+                    if len(orjson.dumps(builder.value, default=str)) > MAX_BATCH_BYTES:
+                        raise TooLargeError(f"A release or record exceeds the maximum of {MAX_BATCH_BYTES} bytes")
+                    checkpoint = reader.bytes_read + MAX_BATCH_BYTES
 
 
 def _batched(items, max_count, max_bytes):
