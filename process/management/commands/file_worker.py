@@ -1,6 +1,5 @@
 import logging
 from collections import OrderedDict
-from itertools import batched
 from pathlib import Path
 
 import ijson
@@ -41,6 +40,10 @@ from process.util import wrap as w
 consume_routing_keys = ["loader", "api_loader"]
 routing_key = "file_worker"
 logger = logging.getLogger(__name__)
+
+# PostgreSQL's maximum JSONB value. A single release or record over this size can't be stored. Batches use the same
+# limit, to stay well under PostgreSQL's 1 GB maximum per statement, which is larger than the values to insert.
+MAX_BATCH_BYTES = 256 * 1024 * 1024
 
 Level = CollectionNote.Level
 
@@ -227,11 +230,14 @@ def set_data_type(collection, collection_file):
 class ControlCodesFilter:
     def __init__(self, file):
         self.file = file
+        self.bytes_read = 0
 
     def read(self, buf_size):
         # Replace the "\u0000" escape sequence in the JSON string, which is rejected by PostgreSQL.
         # https://www.postgresql.org/docs/current/datatype-json.html
-        return self.file.read(buf_size).replace(b"\\u0000", b"")
+        data = self.file.read(buf_size).replace(b"\\u0000", b"")
+        self.bytes_read += len(data)
+        return data
 
 
 def _get_data_key(data_type):
@@ -279,26 +285,45 @@ def _read_package_data_from_file(filename, data_type):
 
 
 def _read_data_from_file(filename, data_type):
+    """Yield each release or record, and its size in bytes, to the nearest ijson buffer (64 KB) read from the file."""
     data_key = _get_data_key(data_type)
 
     with Path(filename).open("rb") as f:
         build = False
         builder = ObjectBuilder()
+        reader = ControlCodesFilter(f)
+        start = 0
 
         # Constructs Decimal values. https://github.com/ICRAR/ijson#options
-        for prefix, event, value in ijson.parse(ControlCodesFilter(f), multiple_values=True):
+        for prefix, event, value in ijson.parse(reader, multiple_values=True):
             if prefix == data_key:
                 # Start of an item of data.
                 if event == "start_map":
                     build = True
                     builder = ObjectBuilder()
+                    start = reader.bytes_read
                 # End of an item of data.
                 elif event == "end_map":
                     build = False
-                    yield OrderedDict(builder.value)
+                    yield OrderedDict(builder.value), reader.bytes_read - start
 
             if build:
                 builder.event(event, value)
+
+
+def _batched(items, max_count, max_bytes):
+    """Batch (item, size) pairs into lists of at most ``max_count`` items and ``max_bytes`` bytes, or a single item."""
+    batch = []
+    total = 0
+    for item, size in items:
+        if batch and (len(batch) == max_count or total + size > max_bytes):
+            yield batch
+            batch = []
+            total = 0
+        batch.append(item)
+        total += size
+    if batch:
+        yield batch
 
 
 def _store_data(collection_file, package, releases_or_records, data_type, *, upgrade=False):
@@ -308,7 +333,7 @@ def _store_data(collection_file, package, releases_or_records, data_type, *, upg
     # With deduplication, each Data row is looked up or created individually (batch size 1).
     batch_size = 1 if settings.DEDUPLICATE_DATA else settings.BULK_CREATE_BATCH_SIZE
 
-    for release_or_record_batch in batched(releases_or_records, batch_size, strict=False):
+    for release_or_record_batch in _batched(releases_or_records, batch_size, MAX_BATCH_BYTES):
         if upgrade:
             upgraded_releases_or_records = []
             for release_or_record in release_or_record_batch:

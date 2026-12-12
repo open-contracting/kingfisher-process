@@ -1,13 +1,19 @@
 from unittest.mock import MagicMock, patch
 
 from django.db import OperationalError
-from django.test import TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from ocdskit.exceptions import UnknownFormatError
 from ocdskit.util import Format
 from psycopg.errors import ProgramLimitExceeded
 
 from process.exceptions import EmptyFormatError, UnsupportedFormatError
-from process.management.commands.file_worker import callback, process_file, set_data_type
+from process.management.commands.file_worker import (
+    MAX_BATCH_BYTES,
+    _batched,
+    callback,
+    process_file,
+    set_data_type,
+)
 from process.models import (
     CollectionFile,
     CollectionNote,
@@ -110,11 +116,29 @@ class ProcessFileTests(TransactionTestCase):
         self.assertEqual(upgraded_collection_file.filename, "tests/fixtures/collection_file.json")
 
 
+class BatchedTests(SimpleTestCase):
+    def test_batched(self):
+        items = [("a", 10), ("b", 10), ("c", 50), ("d", 10), ("e", 10), ("f", 10)]
+        for max_count, max_bytes, expected in (
+            (2, 1000, [["a", "b"], ["c", "d"], ["e", "f"]]),
+            (1000, 30, [["a", "b"], ["c"], ["d", "e", "f"]]),
+            (2, 30, [["a", "b"], ["c"], ["d", "e"], ["f"]]),
+            (1000, 1, [["a"], ["b"], ["c"], ["d"], ["e"], ["f"]]),
+        ):
+            with self.subTest(max_count=max_count, max_bytes=max_bytes):
+                self.assertEqual(list(_batched(items, max_count, max_bytes)), expected)
+
+
 @override_settings(DEDUPLICATE_DATA=False)
 class ProcessFileWithoutDeduplicationTests(TransactionTestCase):
     def test_bulk_store_release_package(self):
-        for index, batch_size in enumerate((1, 30, 1000)):
-            with self.subTest(batch_size=batch_size), override_settings(BULK_CREATE_BATCH_SIZE=batch_size):
+        cases = ((1, MAX_BATCH_BYTES), (30, MAX_BATCH_BYTES), (1000, MAX_BATCH_BYTES), (1000, 1))
+        for index, (batch_size, max_batch_bytes) in enumerate(cases):
+            with (
+                self.subTest(batch_size=batch_size, max_batch_bytes=max_batch_bytes),
+                override_settings(BULK_CREATE_BATCH_SIZE=batch_size),
+                patch("process.management.commands.file_worker.MAX_BATCH_BYTES", max_batch_bytes),
+            ):
                 source = collection()
                 source.data_version = f"2001-01-0{index + 1} 00:00:00"
                 source.data_type = {"format": Format.release_package, "concatenated": False, "array": True}
