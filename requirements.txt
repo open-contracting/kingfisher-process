@@ -250,7 +250,7 @@ six==1.16.0
     # via
     #   -r requirements_base.txt
     #   rfc3339-validator
-sqlparse==0.6.0
+sqlparse==0.6.1
     # via
     #   -r requirements_base.txt
     #   django
